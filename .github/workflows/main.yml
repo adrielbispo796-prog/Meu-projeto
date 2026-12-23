@@ -27,10 +27,10 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Gerar estrutura Android se faltar
+      - name: Gerar estrutura Android
         run: |
           if [ ! -d android ]; then
-            flutter create --platforms=android .
+            flutter create --platforms=android --project-name whatsplay .
           fi
 
       - name: Instalar dependências
