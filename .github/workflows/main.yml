@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: whatsplay-apk-${{ github.ref }}
+  group: whatsplay-build-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -21,6 +21,37 @@ jobs:
     steps:
       - name: Baixar projeto
         uses: actions/checkout@v4
+
+      - name: Localizar projeto WhatsPlay
+        run: |
+          ROOT="$GITHUB_WORKSPACE"
+
+          if [ -f "$ROOT/pubspec.yaml" ] &&
+             [ -f "$ROOT/lib/main.dart" ]; then
+            PROJECT="$ROOT"
+          else
+            PROJECT=""
+            while IFS= read -r FILE; do
+              DIR="$(dirname "$FILE")"
+              if [ -f "$DIR/lib/main.dart" ] &&
+                 [ -s "$DIR/assets/icon/whatsplay.png" ]; then
+                PROJECT="$DIR"
+                break
+              fi
+            done < <(find "$ROOT" -name pubspec.yaml \
+              -not -path '*/.dart_tool/*' \
+              -not -path '*/build/*')
+
+          fi
+
+          if [ -z "$PROJECT" ]; then
+            echo "ERRO: Projeto WhatsPlay não encontrado."
+            find "$ROOT" -maxdepth 4 -type f
+            exit 1
+          fi
+
+          echo "PROJECT_DIR=$PROJECT" >> "$GITHUB_ENV"
+          echo "Projeto encontrado em: $PROJECT"
 
       - name: Instalar Java
         uses: actions/setup-java@v4
@@ -34,30 +65,57 @@ jobs:
           channel: stable
           cache: true
 
+      - name: Preparar Android
+        run: |
+          cd "$PROJECT_DIR"
+
+          if [ ! -f android/settings.gradle ] &&
+             [ ! -f android/settings.gradle.kts ]; then
+            flutter create \
+              --platforms=android \
+              --org com.whatsplay \
+              --project-name whatsplay .
+          fi
+
+          test -f android/app/src/main/AndroidManifest.xml
+
       - name: Verificar arquivos
         run: |
+          cd "$PROJECT_DIR"
           test -f pubspec.yaml
           test -f lib/main.dart
+          test -f lib/livox_app.dart
           test -s assets/icon/whatsplay.png
 
-      - name: Preparar dependências
-        run: flutter pub get
+      - name: Instalar dependências
+        run: |
+          cd "$PROJECT_DIR"
+          flutter pub get
 
-      - name: Gerar ícone Android
-        run: dart run flutter_launcher_icons
+      - name: Gerar ícone WhatsPlay
+        run: |
+          cd "$PROJECT_DIR"
+          dart run flutter_launcher_icons
 
       - name: Compilar APK 32 e 64 bits
         run: |
+          cd "$PROJECT_DIR"
           flutter build apk --release \
             --target lib/main.dart \
             --target-platform android-arm,android-arm64 \
             --split-per-abi
 
-      - name: Salvar APKs
+      - name: Conferir APKs
+        run: |
+          cd "$PROJECT_DIR"
+          test -s build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk
+          test -s build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
+
+      - name: Disponibilizar APKs
         uses: actions/upload-artifact@v4
         with:
           name: WhatsPlay-APKs
           path: |
-            build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk
-            build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
+            ${{ env.PROJECT_DIR }}/build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk
+            ${{ env.PROJECT_DIR }}/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
           if-no-files-found: error
