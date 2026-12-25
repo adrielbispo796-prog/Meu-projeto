@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   build:
-    name: Compilar APK 32 e 64 bits
+    name: Compilar WhatsPlay
     runs-on: ubuntu-latest
     timeout-minutes: 60
 
@@ -23,13 +23,13 @@ jobs:
       - name: Baixar projeto
         uses: actions/checkout@v4
 
-      - name: Localizar projeto WhatsPlay
+      - name: Localizar projeto
         shell: bash
         run: |
           set -euo pipefail
 
           if [[ ! -f pubspec.yaml || ! -f lib/main.dart ]]; then
-            ZIP="$(find . -maxdepth 3 -type f -iname 'WhatsPlay*.zip' -not -path '*/.git/*' | head -n 1 || true)"
+            ZIP="$(find . -maxdepth 3 -type f -iname 'WhatsPlay*.zip' -not -path '*/.git/*' | head -n 1)"
 
             if [[ -z "$ZIP" ]]; then
               echo "Projeto WhatsPlay não encontrado."
@@ -66,32 +66,53 @@ jobs:
             flutter create --platforms=android --org com.whatsplay --project-name whatsplay .
           fi
 
-      - name: Instalar dependências
-        run: flutter pub get
-
-      - name: Corrigir dependências Android duplicadas
+      - name: Corrigir dependência Media3 duplicada
         shell: bash
         run: |
           set -euo pipefail
 
-          find android -type f \( -name "*.gradle" -o -name "*.gradle.kts" \) -print
+          if [[ -f android/app/build.gradle ]]; then
+            FILE="android/app/build.gradle"
+            BLOCK=$(cat <<'GRADLE'
 
-          echo "Verificando dependências Media3..."
-          cd android
-          ./gradlew :app:dependencies --configuration releaseRuntimeClasspath > "$RUNNER_TEMP/dependencies.txt" || true
+// WhatsPlay: evita classe RTSP duplicada entre Media3 e Jitsi.
+configurations.configureEach {
+    exclude group: 'androidx.media3', module: 'media3-exoplayer-rtsp'
+}
+GRADLE
+)
+          elif [[ -f android/app/build.gradle.kts ]]; then
+            FILE="android/app/build.gradle.kts"
+            BLOCK=$(cat <<'GRADLE'
 
-          grep -n -E "media3-exoplayer-rtsp|react-native-video" "$RUNNER_TEMP/dependencies.txt" || true
-
-      - name: Gerar ícone
-        run: |
-          if grep -q "flutter_launcher_icons" pubspec.yaml; then
-            dart run flutter_launcher_icons
+// WhatsPlay: evita classe RTSP duplicada entre Media3 e Jitsi.
+configurations.configureEach {
+    exclude(group = "androidx.media3", module = "media3-exoplayer-rtsp")
+}
+GRADLE
+)
+          else
+            echo "Arquivo Gradle Android não encontrado."
+            exit 1
           fi
 
-      - name: Limpar compilação anterior
+          if ! grep -q 'media3-exoplayer-rtsp' "$FILE"; then
+            printf '%s\n' "$BLOCK" >> "$FILE"
+          fi
+
+          echo "Exclusão da dependência duplicada aplicada."
+          tail -n 12 "$FILE"
+
+      - name: Instalar dependências
+        run: flutter pub get
+
+      - name: Gerar ícone
+        run: dart run flutter_launcher_icons
+
+      - name: Limpar projeto
         run: flutter clean
 
-      - name: Baixar dependências novamente
+      - name: Restaurar dependências
         run: flutter pub get
 
       - name: Compilar APK 32 e 64 bits
