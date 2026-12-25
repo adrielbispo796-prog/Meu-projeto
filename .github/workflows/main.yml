@@ -18,29 +18,43 @@ jobs:
       - name: Baixar projeto
         uses: actions/checkout@v4
 
-      - name: Localizar WhatsPlay
+      - name: Localizar projeto WhatsPlay
+        shell: bash
         run: |
-          set -e
-          if [ ! -f pubspec.yaml ]; then
-            ZIP=$(find . -maxdepth 3 -iname 'WhatsPlay*.zip' | head -1)
-            test -n "$ZIP"
-            mkdir -p /tmp/whatsplay
-            unzip -oq "$ZIP" -d /tmp/whatsplay
-            DIR=$(find /tmp/whatsplay -name pubspec.yaml -printf '%h\n' | head -1)
-            test -f "$DIR/lib/main.dart"
+          set -euo pipefail
+
+          if [[ ! -f pubspec.yaml || ! -f lib/main.dart ]]; then
+            ZIP="$(find . -maxdepth 3 -type f -iname 'WhatsPlay*.zip' -not -path '*/.git/*' | head -n 1 || true)"
+
+            if [[ -z "$ZIP" ]]; then
+              echo "Projeto Flutter não encontrado."
+              exit 1
+            fi
+
+            mkdir -p "$RUNNER_TEMP/whatsplay"
+            unzip -oq "$ZIP" -d "$RUNNER_TEMP/whatsplay"
+
+            DIR="$(find "$RUNNER_TEMP/whatsplay" -type f -name pubspec.yaml -printf '%h\n' | head -n 1)"
+
+            test -n "$DIR"
             rsync -a "$DIR/" ./
           fi
 
           test -f pubspec.yaml
           test -f lib/main.dart
 
-      - name: Java 17
+          if grep -q "flutter_webrtc:" pubspec.yaml; then
+            echo "ERRO: Remova flutter_webrtc duplicado."
+            exit 1
+          fi
+
+      - name: Configurar Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Flutter
+      - name: Instalar Flutter
         uses: subosito/flutter-action@v2
         with:
           channel: stable
@@ -48,28 +62,29 @@ jobs:
 
       - name: Preparar Android
         run: |
-          if [ ! -f android/settings.gradle ] && [ ! -f android/settings.gradle.kts ]; then
+          if [[ ! -f android/settings.gradle && ! -f android/settings.gradle.kts ]]; then
             flutter create --platforms=android --org com.whatsplay --project-name whatsplay .
           fi
 
-      - name: Dependências
+      - name: Instalar dependências
         run: flutter pub get
 
       - name: Gerar ícone
         run: dart run flutter_launcher_icons
 
-      - name: Compilar APK
+      - name: Compilar APK 32 e 64 bits
         run: |
           flutter build apk --release \
+            --target lib/main.dart \
             --target-platform android-arm,android-arm64 \
             --split-per-abi
 
-      - name: Conferir APK
+      - name: Conferir APKs
         run: |
           test -s build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk
           test -s build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
 
-      - name: Disponibilizar para download
+      - name: Disponibilizar APKs
         uses: actions/upload-artifact@v4
         with:
           name: WhatsPlay-APKs
