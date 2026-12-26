@@ -1,0 +1,132 @@
+name: WhatsPlay - Gerar APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: whatsplay-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Baixar projeto
+        uses: actions/checkout@v4
+
+      - name: Localizar ou extrair projeto WhatsPlay
+        shell: bash
+        run: |
+          set -euo pipefail
+          ROOT="$GITHUB_WORKSPACE"
+          if [[ ! -f "$ROOT/pubspec.yaml" || ! -f "$ROOT/lib/main.dart" ]]; then
+            ARCHIVE="$(find "$ROOT" -maxdepth 3 -type f -iname 'WhatsPlay*.zip' -not -path '*/.git/*' -print -quit)"
+            if [[ -z "$ARCHIVE" ]]; then
+              echo "ERRO: não encontrei pubspec.yaml/lib/main.dart nem um ZIP WhatsPlay."
+              exit 1
+            fi
+            TMP="$RUNNER_TEMP/whatsplay-extract"
+            mkdir -p "$TMP"
+            unzip -oq "$ARCHIVE" -d "$TMP"
+            PUBSPEC="$(find "$TMP" -type f -name pubspec.yaml -print -quit)"
+            if [[ -z "$PUBSPEC" ]]; then
+              echo "ERRO: o ZIP não contém pubspec.yaml."
+              exit 1
+            fi
+            PROJECT_DIR="$(dirname "$PUBSPEC")"
+            test -f "$PROJECT_DIR/lib/main.dart"
+            rsync -a --exclude='.git' "$PROJECT_DIR/" "$ROOT/"
+          fi
+          test -f "$ROOT/pubspec.yaml"
+          test -f "$ROOT/lib/main.dart"
+          test -s "$ROOT/assets/icon/whatsplay.png"
+          grep -q 'jitsi_meet_flutter_sdk' "$ROOT/pubspec.yaml"
+          echo "Estrutura WhatsPlay validada."
+
+      - name: Configurar Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Instalar Flutter estável
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.44.9'
+          cache: true
+
+      - name: Preparar plataforma Android
+        run: |
+          if [[ ! -f android/settings.gradle && ! -f android/settings.gradle.kts ]]; then
+            flutter create --platforms=android --org com.whatsplay --project-name whatsplay .
+          fi
+
+      - name: Configurar Android (Jitsi + Firebase)
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          app = Path('android/app/build.gradle.kts')
+          settings = Path('android/settings.gradle.kts')
+          manifest = Path('android/app/src/main/AndroidManifest.xml')
+
+          def troca(padrao, novo, texto):
+              texto, n = re.subn(padrao, novo, texto, count=1)
+              if n != 1:
+                  raise SystemExit(f'ERRO: não encontrei "{padrao}"')
+              return texto
+
+          s = app.read_text()
+          s = troca(r'compileSdk\s*=.*', 'compileSdk = 36', s)
+          s = troca(r'minSdk\s*=.*', 'minSdk = 26', s)
+          # Mesmo pacote registrado no google-services.json
+          s = troca(r'applicationId\s*=.*', 'applicationId = "com.whatsplay.app"', s)
+          # Sem R8: evita erros de classe ausente do Jitsi
+          s = troca(r'release\s*\{', 'release {\n            isMinifyEnabled = false\n            isShrinkResources = false', s)
+          if 'com.google.gms.google-services' not in s:
+              s = troca(r'id\("com\.android\.application"\)', 'id("com.android.application")\n    id("com.google.gms.google-services")', s)
+          if 'media3-exoplayer-rtsp' not in s:
+              s += '\nconfigurations.configureEach {\n    exclude(group = "androidx.media3", module = "media3-exoplayer-rtsp")\n}\n'
+          app.write_text(s)
+
+          s = settings.read_text()
+          if 'com.google.gms.google-services' not in s:
+              s = troca(r'(id\("com\.android\.application"\).*)', '\\1\n    id("com.google.gms.google-services") version "4.4.4" apply false', s)
+          settings.write_text(s)
+
+          m = manifest.read_text()
+          if 'xmlns:tools' not in m:
+              m = troca(r'<manifest', '<manifest xmlns:tools="http://schemas.android.com/tools"', m)
+          if 'tools:replace' not in m:
+              m = troca(r'<application', '<application\n        tools:replace="android:label"', m)
+          for p in ['INTERNET', 'RECORD_AUDIO', 'CAMERA']:
+              if f'android.permission.{p}"' not in m:
+                  m = troca(r'<application', f'<uses-permission android:name="android.permission.{p}"/>\n    <application', m)
+          manifest.write_text(m)
+          PY
+
+      - name: Instalar dependências
+        run: flutter pub get
+
+      - name: Gerar ícone
+        run: dart run flutter_launcher_icons
+
+      - name: Compilar APKs
+        run: flutter build apk --release --target-platform android-arm,android-arm64 --split-per-abi
+
+      - name: Disponibilizar APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: WhatsPlay-APKs
+          path: build/app/outputs/flutter-apk/*-release.apk
+          if-no-files-found: error
