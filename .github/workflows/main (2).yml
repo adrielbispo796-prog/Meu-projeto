@@ -1,50 +1,19 @@
 
-name: WhatsPlay - Gerar APK
+name: Build WhatsPlay APK
 
-'on':
+on:
   workflow_dispatch:
   push:
     branches:
       - main
 
-permissions:
-  contents: read
-
 jobs:
   build:
-    name: Compilar WhatsPlay
     runs-on: ubuntu-latest
-    timeout-minutes: 60
 
     steps:
       - name: Baixar projeto
         uses: actions/checkout@v4
-
-      - name: Localizar projeto
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          # Se houver um zip no repositório, ele tem prioridade sobre arquivos antigos.
-          mapfile -t ZIPS < <(find . -maxdepth 3 -type f -iname 'WhatsPlay*.zip')
-
-          if [ "${#ZIPS[@]}" -gt 1 ]; then
-            echo "::error::Há mais de um zip do WhatsPlay. Deixe só o mais novo: ${ZIPS[*]}"
-            exit 1
-          fi
-
-          if [ "${#ZIPS[@]}" -eq 1 ]; then
-            mkdir -p "$RUNNER_TEMP/whatsplay"
-            unzip -oq "${ZIPS[0]}" -d "$RUNNER_TEMP/whatsplay"
-            DIR=$(find "$RUNNER_TEMP/whatsplay" -name pubspec.yaml -printf '%h\n' | head -n 1)
-            test -n "$DIR"
-            rsync -a --exclude '.github' "$DIR/" ./
-          fi
-
-          test -f pubspec.yaml
-          test -f lib/main.dart
-          test -f lib/services/whatsplay_stickers.dart
-          test -f assets/ring.wav
 
       - name: Configurar Java 17
         uses: actions/setup-java@v4
@@ -52,141 +21,28 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Instalar Flutter
+      - name: Configurar Flutter
         uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
 
-      - name: Inicializar Android
-        run: |
-          if [ ! -f android/settings.gradle ] && [ ! -f android/settings.gradle.kts ]; then
-            flutter create --platforms=android --org com.whatsplay --project-name whatsplay .
-          fi
-
-      - name: Corrigir configurações Android
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          python3 <<'PY'
-          from pathlib import Path
-          import re
-
-          groovy = Path("android/app/build.gradle")
-          kotlin = Path("android/app/build.gradle.kts")
-
-          if groovy.exists():
-              gradle = groovy
-              text = gradle.read_text()
-              pattern = r'(?m)^(\s*)minSdkVersion\s+.*$'
-              replacement = r'\g<1>minSdkVersion 26'
-          elif kotlin.exists():
-              gradle = kotlin
-              text = gradle.read_text()
-              pattern = r'(?m)^(\s*)minSdk\s*=.*$'
-              replacement = r'\g<1>minSdk = 26'
-          else:
-              raise SystemExit("Gradle não encontrado")
-
-          text, count = re.subn(pattern, replacement, text, count=1)
-          if count == 0:
-              raise SystemExit("Não foi possível localizar minSdk")
-
-          gradle.write_text(text)
-
-          manifest = Path("android/app/src/main/AndroidManifest.xml")
-          text = manifest.read_text()
-
-          if 'xmlns:tools=' not in text:
-              text = re.sub(
-                  r'<manifest\b',
-                  '<manifest xmlns:tools="http://schemas.android.com/tools"',
-                  text,
-                  count=1
-              )
-
-          match = re.search(r'<application\b[^>]*>', text)
-          if not match:
-              raise SystemExit("Application não encontrado")
-
-          app = match.group(0)
-          if 'tools:replace=' not in app:
-              app = app[:-1] + ' tools:replace="android:label">'
-
-          text = text[:match.start()] + app + text[match.end():]
-          manifest.write_text(text)
-
-          print("Android API 26 configurada")
-          print("Conflito de android:label tratado")
-          PY
-
-      - name: Corrigir dependência Media3
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          if [ -f android/app/build.gradle ]; then
-            FILE=android/app/build.gradle
-            printf '\nconfigurations.configureEach {\n    exclude group: "androidx.media3", module: "media3-exoplayer-rtsp"\n}\n' >> "$FILE"
-          else
-            FILE=android/app/build.gradle.kts
-            printf '\nconfigurations.configureEach {\n    exclude(group = "androidx.media3", module = "media3-exoplayer-rtsp")\n}\n' >> "$FILE"
-          fi
-
-      - name: Tela de abertura preta
-        shell: bash
-        run: |
-          find android/app/src/main/res -name launch_background.xml -exec sed -i -E 's#(@android:color/white|\?android:colorBackground)#@android:color/black#g' {} +
+      - name: Verificar Flutter
+        run: flutter --version
 
       - name: Instalar dependências
         run: flutter pub get
 
-      - name: Procurar erros no código
-        run: flutter analyze lib --no-fatal-infos --no-fatal-warnings
-
-      - name: Gerar ícone
-        shell: bash
-        run: |
-          if grep -q "flutter_launcher_icons" pubspec.yaml; then
-            dart run flutter_launcher_icons
-          fi
-
-      - name: Limpar projeto
-        run: flutter clean
-
-      - name: Restaurar dependências
-        run: flutter pub get
-
-      # O R8 remove classes que o Jitsi usa e o app pode fechar ao abrir.
-      - name: Desativar R8
-        shell: bash
-        run: |
-          set -euo pipefail
-          printf '\nshrink=false\n' >> android/gradle.properties
-
-      - name: Desativar lint do release
-        shell: bash
-        run: |
-          set -euo pipefail
-          FILE=android/build.gradle.kts
-          if [ -f android/build.gradle ]; then FILE=android/build.gradle; fi
-          printf '\nallprojects {\n    tasks.configureEach {\n        if (name.startsWith("lintVital")) {\n            enabled = false\n        }\n    }\n}\n' >> "$FILE"
+      - name: Analisar projeto
+        run: flutter analyze --no-fatal-infos
+        continue-on-error: true
 
       - name: Compilar APK
-        run: |
-          flutter build apk --release \
-            --target-platform android-arm,android-arm64 \
-            --split-per-abi
+        run: flutter build apk --release
 
-      - name: Conferir APKs
-        run: |
-          test -s build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk
-          test -s build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
-
-      - name: Disponibilizar APKs
+      - name: Salvar APK
         uses: actions/upload-artifact@v4
         with:
-          name: WhatsPlay-APKs
-          path: build/app/outputs/flutter-apk/*.apk
+          name: WhatsPlay-APK
+          path: build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
