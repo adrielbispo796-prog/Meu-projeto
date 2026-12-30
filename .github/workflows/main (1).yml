@@ -28,7 +28,7 @@ jobs:
           set -euo pipefail
           ROOT="$GITHUB_WORKSPACE"
           # Se houver ZIP no repositório, o de versão mais alta vale.
-          ARCHIVE="$(find "$ROOT" -maxdepth 3 -type f -iname 'WhatsPlay*.zip' -not -path '*/.git/*' | sort -V | tail -n 1)"
+          ARCHIVE="$(find "$ROOT" -maxdepth 3 -type f -iname 'WhatsPlay*.zip' -not -path '*/.git/*' -printf '%f\t%p\n' | sort -V | tail -n 1 | cut -f2-)"
           if [[ -n "$ARCHIVE" ]]; then
             echo "Usando: $ARCHIVE"
             TMP="$RUNNER_TEMP/whatsplay-extract"
@@ -124,7 +124,7 @@ jobs:
               m = troca(r'<manifest', '<manifest xmlns:tools="http://schemas.android.com/tools"', m)
           if 'tools:replace' not in m:
               m = troca(r'<application', '<application\n        tools:replace="android:label"', m)
-          for p in ['INTERNET', 'RECORD_AUDIO', 'CAMERA', 'POST_NOTIFICATIONS']:
+          for p in ['INTERNET', 'RECORD_AUDIO', 'CAMERA', 'POST_NOTIFICATIONS', 'USE_FULL_SCREEN_INTENT', 'VIBRATE']:
               if f'android.permission.{p}"' not in m:
                   m = troca(r'<application', f'<uses-permission android:name="android.permission.{p}"/>\n    <application', m)
           if 'login-callback' not in m:
@@ -144,15 +144,22 @@ jobs:
         run: dart run flutter_launcher_icons
 
       - name: Compilar APKs
+        shell: bash
         run: |
-          for tentativa in 1 2; do
-            echo "Tentativa $tentativa/2"
-            if flutter build apk --release --target-platform android-arm,android-arm64 --split-per-abi; then
-              exit 0
-            fi
-            if [[ $tentativa -lt 2 ]]; then sleep $((tentativa * 60)); fi
-          done
-          exit 1
+          set -o pipefail
+          compilar() {
+            flutter build apk --release --target-platform android-arm,android-arm64 --split-per-abi 2>&1 | tee build.log
+          }
+          # Segunda tentativa apenas para falhas passageiras de download.
+          compilar || { sleep 60; compilar; }
+
+      - name: Guardar log se der erro
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: log-do-erro
+          path: build.log
+          if-no-files-found: ignore
 
       - name: Disponibilizar APKs
         uses: actions/upload-artifact@v4
