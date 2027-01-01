@@ -124,7 +124,7 @@ jobs:
               m = troca(r'<manifest', '<manifest xmlns:tools="http://schemas.android.com/tools"', m)
           if 'tools:replace' not in m:
               m = troca(r'<application', '<application\n        tools:replace="android:label"', m)
-          for p in ['INTERNET', 'RECORD_AUDIO', 'CAMERA', 'POST_NOTIFICATIONS', 'USE_FULL_SCREEN_INTENT', 'VIBRATE']:
+          for p in ['INTERNET', 'RECORD_AUDIO', 'CAMERA', 'POST_NOTIFICATIONS', 'USE_FULL_SCREEN_INTENT', 'VIBRATE', 'ACCESS_COARSE_LOCATION', 'ACCESS_FINE_LOCATION']:
               if f'android.permission.{p}"' not in m:
                   m = troca(r'<application', f'<uses-permission android:name="android.permission.{p}"/>\n    <application', m)
           if 'login-callback' not in m:
